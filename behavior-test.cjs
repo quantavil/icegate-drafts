@@ -11,6 +11,6 @@ const ctx = {
 };
 vm.createContext(ctx); vm.runInContext(fs.readFileSync(__dirname+'/Code.gs','utf8'),ctx);
 assert.equal(ctx.unsentFiles_('thread', [file('same.pdf','abc')])[0],false);
-assert.equal(ctx.unsentFiles_('thread', [file('same.pdf','changed')])[0],true);
+assert.equal(ctx.unsentFiles_('thread', [file('same.pdf','changed')])[0],false); // same filename = same document
 assert.equal(ctx.unsentFiles_('thread', [file('other.pdf','abc')])[0],true);
 console.log('Sent attachment detection passed');

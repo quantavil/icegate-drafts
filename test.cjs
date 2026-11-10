@@ -1,9 +1,14 @@
 const assert = require('node:assert/strict');
 const {parseSubject, chooseThread, activeHour} = require('./rules.cjs');
-assert.deepEqual(parseSubject('Electronic Final LEO copy of SB for Shipping Bill No1234567Dt01012026'), {bill:'1234567',date:'01012026',type:'LEO'});
-assert.deepEqual(parseSubject('Electronic eGatepass copy of SB for Shipping Bill No1234567Dt01012026'), {bill:'1234567',date:'01012026',type:'Gatepass'});
-assert.deepEqual(parseSubject('Electronic Final  LEO copy of SB   for Shipping Bill   No1234567Dt01012026'), {bill:'1234567',date:'01012026',type:'LEO'});
+assert.deepEqual(parseSubject('Electronic Final LEO copy of SB for Shipping Bill No1234567Dt01012026'), {kind:'SB',bill:'1234567',date:'01012026',type:'LEO'});
+assert.deepEqual(parseSubject('Electronic eGatepass copy of SB for Shipping Bill No1234567Dt01012026'), {kind:'SB',bill:'1234567',date:'01012026',type:'Gatepass'});
+assert.deepEqual(parseSubject('Electronic Final  LEO copy of SB   for Shipping Bill   No1234567Dt01012026'), {kind:'SB',bill:'1234567',date:'01012026',type:'LEO'});
 assert.equal(parseSubject('Electronic First copy of SB for Shipping Bill No1234567Dt01012026'), null);
+const boe=(s,type)=>assert.deepEqual(parseSubject(s),{kind:'BoE',bill:'4690651',date:'27102026',type});
+boe('Electronic first copy of BoE  for Bill of Entry No4690651Dt27102026','first');
+boe('Electronic Final OOC copy of BoE for  Bill of Entry No4690651Dt27102026','OOC');
+boe('Electronic eGatepass copy of BoE for Bill of Entry No4690651Dt27102026','Gatepass');
+assert.equal(parseSubject('Electronic first copy of SB for Shipping Bill No1234567Dt01012026'), null);
 assert.equal(chooseThread([{id:'a',count:2,time:4},{id:'b',count:5,time:1},{id:'c',count:5,time:2}]).id,'c');
 assert.equal(chooseThread([]), null);
 assert.equal(activeHour(10),false); assert.equal(activeHour(11),true); assert.equal(activeHour(21),true); assert.equal(activeHour(22),false); assert.equal(activeHour(9),false);

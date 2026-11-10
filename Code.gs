@@ -1,7 +1,10 @@
 function parseSubject(subject) {
   subject = subject.replace(/\s+/g, ' ').trim();
-  const m = /^Electronic\s+(Final LEO|eGatepass)\s+copy of SB for Shipping Bill No\s*(\d{7})\s*Dt\s*(\d{8})/i.exec(subject);
-  return m ? {bill:m[2],date:m[3],type:/leo/i.test(m[1]) ? 'LEO' : 'Gatepass'} : null;
+  let m = /^Electronic\s+(Final LEO|eGatepass)\s+copy of SB for Shipping Bill No\s*(\d{7})\s*Dt\s*(\d{8})/i.exec(subject);
+  if (m) return {kind:'SB',bill:m[2],date:m[3],type:/leo/i.test(m[1]) ? 'LEO' : 'Gatepass'};
+  // Import (Bill of Entry) mail; "first copy" is accepted only here, SB first copy stays ignored.
+  m = /^Electronic\s+(first|Final OOC|eGatepass)\s+copy of BoE for Bill of Entry No\s*(\d{7})\s*Dt\s*(\d{8})/i.exec(subject);
+  return m ? {kind:'BoE',bill:m[2],date:m[3],type:/ooc/i.test(m[1]) ? 'OOC' : /first/i.test(m[1]) ? 'first' : 'Gatepass'} : null;
 }
 function chooseThread(threads) {
   return threads.slice().sort((a,b) => b.count-a.count || b.time-a.time || a.id.localeCompare(b.id))[0] || null;
@@ -37,7 +40,7 @@ function processNewIcegate_() {
   if (!start) throw new Error('Run installAutomation first');
   const now = Date.now();
   const cursor = Math.max(start, Number(props.getProperty('icegate-cursor') || start));
-  const query = 'from:' + ICEGATE_SENDER + ' {subject:LEO subject:eGatepass} after:' + (Math.floor(cursor / 1000) - 1) + ' has:attachment';
+  const query = 'from:' + ICEGATE_SENDER + ' {subject:LEO subject:eGatepass subject:BoE} after:' + (Math.floor(cursor / 1000) - 1) + ' has:attachment';
   const all = props.getProperties();
   const pending = JSON.parse(all['icegate-pending'] || '{}');
   const ids = new Set(Object.keys(pending).filter(id => pending[id] <= now));
@@ -71,7 +74,7 @@ function processNewIcegate_() {
       }
       if (missing) { delete pending[id]; continue; }
       pending[id] = now + 15 * 60 * 1000;
-      console.error('Could not prepare ' + (info ? info.type + ' for SB ' + info.bill : 'ICEGATE message ' + id) + ': ' + err.message);
+      console.error('Could not prepare ' + (info ? info.type + ' for ' + label_(info) + info.bill : 'ICEGATE message ' + id) + ': ' + err.message);
     }
   }
   props.setProperty('icegate-pending', JSON.stringify(pending));
@@ -86,6 +89,7 @@ function processNewIcegate_() {
     props.setProperty('icegate-cleaned', String(now));
   }
 }
+function label_(info) { return info.kind === 'BoE' ? 'BoE ' : 'SB '; }
 function findCustomer_(bill) {
   const own = [Session.getEffectiveUser().getEmail()].concat(GmailApp.getAliases()).map(x => x.toLowerCase());
   const usableSender = message => {
@@ -168,8 +172,11 @@ function newDraft_(threadId, items, files) {
   const parent = messages[messages.length - 1];
   if (!parent) throw new Error('Customer conversation has no messages');
   const bills = [...new Set(items.map(x => x.bill))];
-  const types = [items.some(x => x.type === 'LEO') && 'LEO', items.some(x => x.type === 'Gatepass') && 'eGatepass'].filter(Boolean).join(' and ');
-  const body = 'Dear Sir,\n\nPlease find attached the ' + types + ' copy(s) for shipping bill(s): ' + bills.join(', ') + '.\n\nThanks.';
+  const boe = items.some(x => x.kind === 'BoE');
+  const labels = boe ? [['first','first'],['OOC','Final OOC'],['Gatepass','eGatepass']] : [['LEO','LEO'],['Gatepass','eGatepass']];
+  const found = labels.filter(l => items.some(x => x.type === l[0])).map(l => l[1]);
+  const types = found.length > 1 ? found.slice(0, -1).join(', ') + ' and ' + found[found.length - 1] : found[0];
+  const body = 'Dear Sir,\n\nPlease find attached the ' + types + ' copy(s) for ' + (boe ? 'Bill of Entry no(s): ' : 'shipping bill(s): ') + bills.join(', ') + '.\n\nThanks.';
   const escapeHtml = text => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   const attribution = 'On ' + Utilities.formatDate(parent.getDate(), 'Asia/Kolkata', 'dd MMM yyyy, HH:mm') + ', ' + parent.getFrom() + ' wrote:';
   const quotedText = parent.getPlainBody().replace(/\r\n?/g, '\n').split('\n').map(line => '> ' + line).join('\n');
@@ -218,16 +225,16 @@ function unsentFiles_(threadId, files) {
   const thread = GmailApp.getThreadById(threadId);
   if (!thread) throw new Error('Customer conversation no longer exists');
   const names = new Set(files.map(f => f.getName()));
-  const sentHashes = new Set(), sentNames = new Set();
+  const sentNames = new Set();
   for (const message of thread.getMessages()) {
     if (message.isDraft()) continue;
     const address = (message.getFrom().match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i) || [])[0];
     if (!address || !own.includes(address.toLowerCase())) continue;
     for (const sent of message.getAttachments({includeInlineImages:false})) {
-      if (names.has(sent.getName())) { sentNames.add(sent.getName()); sentHashes.add(sent.getName() + ':' + fileHash_(sent)); }
+      if (names.has(sent.getName())) sentNames.add(sent.getName());
     }
   }
-  return files.map(file => !sentNames.has(file.getName()) || !sentHashes.has(file.getName() + ':' + fileHash_(file)));
+  return files.map(file => !sentNames.has(file.getName()));
 }
 function markRead_(msg) {
   try { msg.markRead(); } catch (err) { console.error('Could not mark ICEGATE message as read: ' + err.message); }
@@ -235,10 +242,12 @@ function markRead_(msg) {
 function handleMessage_(msg, info, props, testIgnoreSent) {
   const pdfs = msg.getAttachments({includeInlineImages:false}).map((file,index) => ({file,index})).filter(x => /\.pdf$/i.test(x.file.getName()) && x.file.getName().startsWith(info.bill + info.date));
   if (!pdfs.length) throw new Error('No PDF matching bill and date');
-  const mappingKey = 'bill-' + info.bill + '-' + info.date;
+  // BoE (import) records are namespaced so they never share state with SB (export); SB keys are unchanged.
+  const ns = info.kind === 'BoE' ? 'boe-' : '';
+  const mappingKey = 'bill-' + ns + info.bill + '-' + info.date;
   const found = JSON.parse(props.getProperty(mappingKey) || 'null') || findCustomer_(info.bill);
   if (!found) throw new Error('No matching customer conversation');
-  const stateKey = STATE_PREFIX + found.id;
+  const stateKey = STATE_PREFIX + ns + found.id;
   let state = JSON.parse(props.getProperty(stateKey) || 'null');
   let current = state && rawDraft_(state.draft);
   if (!current || hash_(current.message.raw) !== state.hash) state = null;
@@ -246,21 +255,23 @@ function handleMessage_(msg, info, props, testIgnoreSent) {
   const priorFiles = state ? attachments_(priorItems) : [];
   const allFiles = priorFiles.concat(pdfs.map(x => x.file));
   const keep = testIgnoreSent ? allFiles.map(() => true) : unsentFiles_(found.id, allFiles);
-  const incoming = pdfs.map((x,i) => ({file:x.file,keep:keep[priorFiles.length+i],item:{id:msg.getId(),name:x.file.getName(),index:x.index,hash:fileHash_(x.file),bill:info.bill,type:info.type}})).filter(x => x.keep);
+  const incoming = pdfs.map((x,i) => ({file:x.file,keep:keep[priorFiles.length+i],item:{id:msg.getId(),name:x.file.getName(),index:x.index,hash:fileHash_(x.file),bill:info.bill,type:info.type,kind:info.kind}})).filter(x => x.keep)
+    // The same filename is the same document: ICEGATE resends it a minute or two later.
+    .filter((x,i,list) => list.findIndex(y => y.item.name === x.item.name) === i);
   if (!incoming.length && !state) {
     found.updatedAt = Date.now();
     props.setProperty(mappingKey, JSON.stringify(found));
-    console.log('Already sent in customer conversation: SB ' + info.bill + ' ' + info.type);
+    console.log('Already sent in customer conversation: ' + label_(info) + info.bill + ' ' + info.type);
     return;
   }
   if (state) {
     const keptPrior = priorItems.map((item,i) => ({item,file:priorFiles[i]})).filter((_,i) => keep[i]);
-    const added = incoming.filter(x => !keptPrior.some(y => x.item.name === y.item.name && x.item.hash === (y.item.hash || fileHash_(y.file))));
+    const added = incoming.filter(x => !keptPrior.some(y => x.item.name === y.item.name));
     if (!added.length && keptPrior.length === priorItems.length) { markRead_(msg); return; }
     const items = keptPrior.map(x=>x.item).concat(added.map(x=>x.item));
     const files = keptPrior.map(x=>x.file).concat(added.map(x=>x.file));
     if (!items.length) {
-      console.log('All files in the existing draft were sent separately; review the draft for SB ' + info.bill);
+      console.log('All files in the existing draft were sent separately; review the draft for ' + label_(info) + info.bill);
       return;
     }
     const tempId = newDraft_(found.id, items, files);
@@ -285,11 +296,11 @@ function handleMessage_(msg, info, props, testIgnoreSent) {
   props.setProperty(stateKey, JSON.stringify(state));
   props.setProperty(mappingKey, JSON.stringify(found));
   markRead_(msg);
-  console.log('Prepared ' + info.type + ' for SB ' + info.bill + ' in customer conversation');
+  console.log('Prepared ' + info.type + ' for ' + label_(info) + info.bill + ' in customer conversation');
 }
 function testPollReadOnly() {
   const started = Date.now();
-  const q = 'from:noreply@icegate.gov.in {subject:LEO subject:eGatepass} after:' + Math.floor((Date.now()-7*86400000)/1000) + ' has:attachment';
+  const q = 'from:noreply@icegate.gov.in {subject:LEO subject:eGatepass subject:BoE} after:' + Math.floor((Date.now()-7*86400000)/1000) + ' has:attachment';
   const page = api_('get','messages?maxResults=10&q='+encodeURIComponent(q));
   if (!(page.messages || []).length) throw new Error('Search did not find recent historical ICEGATE messages');
   const msg = GmailApp.getMessageById(page.messages[0].id);
