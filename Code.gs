@@ -308,3 +308,21 @@ function testPollReadOnly() {
   if (!parseSubject(msg.getSubject())) throw new Error('Unexpected subject format');
   console.log('PASS: poll query finds ICEGATE documents; read-only test took '+(Date.now()-started)+' ms');
 }
+// Read-only: checks that recent BoE mail is found, parsed, and has a matching PDF. Creates no drafts.
+function testBoeReadOnly() {
+  const q = 'from:' + ICEGATE_SENDER + ' subject:BoE after:' + Math.floor((Date.now() - 14 * 86400000) / 1000) + ' has:attachment';
+  const page = api_('get', 'messages?maxResults=50&q=' + encodeURIComponent(q));
+  const ids = (page.messages || []).map(m => m.id);
+  if (!ids.length) throw new Error('No recent BoE mail found');
+  const kinds = {}, names = {};
+  for (const id of ids) {
+    const msg = GmailApp.getMessageById(id), info = parseSubject(msg.getSubject());
+    if (!info || info.kind !== 'BoE') throw new Error('BoE subject not parsed: ' + msg.getSubject());
+    const pdfs = msg.getAttachments({includeInlineImages:false}).filter(f => /\.pdf$/i.test(f.getName()) && f.getName().startsWith(info.bill + info.date));
+    if (!pdfs.length) throw new Error('No matching PDF for BoE ' + info.bill);
+    kinds[info.type] = (kinds[info.type] || 0) + 1;
+    for (const f of pdfs) names[f.getName()] = (names[f.getName()] || 0) + 1;
+  }
+  const dup = Object.keys(names).filter(n => names[n] > 1);
+  console.log('PASS: ' + ids.length + ' BoE messages parsed ' + JSON.stringify(kinds) + '; ' + dup.length + ' filenames arrive more than once (would be attached once)');
+}
