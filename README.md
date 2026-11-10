@@ -54,7 +54,7 @@ node reply-recipients-test.cjs
 node boe-test.cjs
 ```
 
-`testPollReadOnly` tests the ICEGATE search without changing mail. Check the project's **Executions** page after tests and after changing the online code.
+`testPollReadOnly` and `testBoeReadOnly` test the ICEGATE search and subject parsing (SB and BoE) without changing mail. Check the project's **Executions** page after tests and after changing the online code.
 
 ## License
 
