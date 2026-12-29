@@ -21,7 +21,7 @@ function installAutomation() {
   for (const trigger of ScriptApp.getProjectTriggers()) {
     if (trigger.getHandlerFunction() === 'checkIcegate') ScriptApp.deleteTrigger(trigger);
   }
-  ScriptApp.newTrigger('checkIcegate').timeBased().everyMinutes(1).create();
+  ScriptApp.newTrigger('checkIcegate').timeBased().everyMinutes(5).create();
 }
 function stopAutomation() {
   for (const trigger of ScriptApp.getProjectTriggers()) {
@@ -90,10 +90,13 @@ function processNewIcegate_() {
   }
 }
 function label_(info) { return info.kind === 'BoE' ? 'BoE ' : 'SB '; }
+function ownAddresses_() {
+  return [Session.getEffectiveUser().getEmail()].concat(GmailApp.getAliases()).map(x => x.toLowerCase());
+}
 function findCustomer_(bill) {
-  const own = [Session.getEffectiveUser().getEmail()].concat(GmailApp.getAliases()).map(x => x.toLowerCase());
+  const own = ownAddresses_();
   const usableSender = message => {
-    const address = (message.getFrom().match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i) || [''])[0].toLowerCase();
+    const address = (addresses_(message.getFrom())[0] || '').toLowerCase();
     return address && address !== ICEGATE_SENDER && !/no-?reply/i.test(address);
   };
   const billPattern = new RegExp('(^|[^0-9])' + bill + '(?![0-9])');
@@ -184,7 +187,11 @@ function newDraft_(threadId, items, files) {
   const safeHtml = htmlBody.replace(/[^\x00-\x7f]/gu, character => '&#' + character.codePointAt(0) + ';');
   const draftId = parent.createDraftReplyAll(body + '\n\n' + attribution + '\n' + quotedText, {htmlBody:safeHtml,attachments:files || attachments_(items)}).getId();
   // The draft exists now: a failure here must not make the caller retry and create another one.
-  try { fixReplyRecipients_(draftId, parent); } catch (err) { console.error('Could not correct draft recipients: ' + err.message); }
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try { fixReplyRecipients_(draftId, parent); break; } catch (err) {
+      if (attempt === 2) console.error('Could not correct draft recipients: ' + err.message);
+    }
+  }
   return draftId;
 }
 function addresses_(text) { return (text || '').match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi) || []; }
@@ -203,7 +210,7 @@ function setRecipients_(header, to, cc) {
   return 'To: ' + to.join(', ') + eol + (cc.length ? 'Cc: ' + cc.join(', ') + eol : '') + rest;
 }
 function fixReplyRecipients_(draftId, parent) {
-  const own = [Session.getEffectiveUser().getEmail()].concat(GmailApp.getAliases()).map(x => x.toLowerCase());
+  const own = ownAddresses_();
   const draft = rawDraft_(draftId);
   if (!draft) throw new Error('Draft no longer exists');
   const bytes = Utilities.base64DecodeWebSafe(draft.message.raw);
@@ -221,14 +228,14 @@ function fixReplyRecipients_(draftId, parent) {
   api_('put', 'drafts/' + encodeURIComponent(draftId), {message:{threadId:draft.message.threadId,raw:Utilities.base64EncodeWebSafe(raw)}});
 }
 function unsentFiles_(threadId, files) {
-  const own = [Session.getEffectiveUser().getEmail()].concat(GmailApp.getAliases()).map(x => x.toLowerCase());
+  const own = ownAddresses_();
   const thread = GmailApp.getThreadById(threadId);
   if (!thread) throw new Error('Customer conversation no longer exists');
   const names = new Set(files.map(f => f.getName()));
   const sentNames = new Set();
   for (const message of thread.getMessages()) {
     if (message.isDraft()) continue;
-    const address = (message.getFrom().match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i) || [])[0];
+    const address = addresses_(message.getFrom())[0];
     if (!address || !own.includes(address.toLowerCase())) continue;
     for (const sent of message.getAttachments({includeInlineImages:false})) {
       if (names.has(sent.getName())) sentNames.add(sent.getName());
@@ -261,6 +268,7 @@ function handleMessage_(msg, info, props, testIgnoreSent) {
   if (!incoming.length && !state) {
     found.updatedAt = Date.now();
     props.setProperty(mappingKey, JSON.stringify(found));
+    markRead_(msg);
     console.log('Already sent in customer conversation: ' + label_(info) + info.bill + ' ' + info.type);
     return;
   }
@@ -300,7 +308,7 @@ function handleMessage_(msg, info, props, testIgnoreSent) {
 }
 function testPollReadOnly() {
   const started = Date.now();
-  const q = 'from:noreply@icegate.gov.in {subject:LEO subject:eGatepass subject:BoE} after:' + Math.floor((Date.now()-7*86400000)/1000) + ' has:attachment';
+  const q = 'from:' + ICEGATE_SENDER + ' {subject:LEO subject:eGatepass subject:BoE} after:' + Math.floor((Date.now()-7*86400000)/1000) + ' has:attachment';
   const page = api_('get','messages?maxResults=10&q='+encodeURIComponent(q));
   if (!(page.messages || []).length) throw new Error('Search did not find recent historical ICEGATE messages');
   const msg = GmailApp.getMessageById(page.messages[0].id);
